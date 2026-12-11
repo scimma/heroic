@@ -1,6 +1,9 @@
+import astropy.units as u
+from astropy.coordinates import SkyCoord
 from rest_framework.test import APITestCase
 from mixer.backend.django import mixer
 from django.contrib.auth.models import User
+from django.contrib.gis.geos import Polygon
 from django.urls import reverse
 from django.utils import timezone
 from datetime import timedelta
@@ -239,6 +242,33 @@ class TestTelescopePointing(APITestCase):
         pointing['dec'] = 91.1
         response = self.client.post(reverse('api:telescopepointing-list'), data=pointing, format='json')
         self.assertContains(response, f'Ensure this value is less than or equal to 90.0', status_code=400)
+
+    def test_field_search_finds_positions_within_the_footprint_on_the_sky(self):
+        # A footprint 0.2 degrees square
+        imager = mixer.blend(models.Instrument, telescope=self.telescope, id='observatory.site.tel1.imager',
+                             footprint=Polygon.from_bbox((-0.1, -0.1, 0.1, 0.1)))
+        # Each pointing, and the direction to look in from it, which crosses where its field would be cut short
+        cases = {
+            'far from the equator, where the footprint covers more RA than its width': (150.0, 60.0, 90),
+            'across RA 0/360': (359.95, 0.0, 90),
+            'across the pole': (10.0, 89.95, 0),
+        }
+        for label, (ra, dec, position_angle) in cases.items():
+            with self.subTest(label):
+                response = self.client.post(reverse('api:telescopepointing-list'), format='json', data={
+                    'telescope': self.telescope.id, 'instrument': imager.id, 'ra': ra, 'dec': dec,
+                })
+                self.assertEqual(response.status_code, 201)
+                pointing = response.json()['id']
+                # The footprint's edge is 0.1 degrees from its center in these directions
+                for separation, inside in ((0.09, True), (0.11, False)):
+                    position = SkyCoord(ra, dec, unit='deg').directional_offset_by(
+                        position_angle * u.deg, separation * u.deg
+                    )
+                    response = self.client.get(reverse('api:telescopepointing-list'),
+                                               data={'field_search': f'{position.ra.deg},{position.dec.deg}'})
+                    found = {result['id'] for result in response.json()['results']}
+                    self.assertEqual(pointing in found, inside)
 
 
 class TestTelescopeStatus(APITestCase):

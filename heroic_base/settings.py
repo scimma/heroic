@@ -177,6 +177,8 @@ RUBIN_SCHEDULE_URL = os.getenv('RUBIN_SCHEDULE_URL', 'https://usdf-rsp.slac.stan
 # worker timeout.
 ARCHIVE_QUERY_TIMEOUT = float(os.getenv('ARCHIVE_QUERY_TIMEOUT', '25'))
 ARCHIVE_QUERY_MAX_WORKERS = int(os.getenv('ARCHIVE_QUERY_MAX_WORKERS', '8'))
+# Base URL of the Keck Observatory Archive (KOA), ending in a /
+KOA_BASE_URL = os.getenv('KOA_BASE_URL', 'https://koa.ipac.caltech.edu/')
 # API token for the LCO Science Archive. When set, LCO searches log in with it, which gets them 1000 frames per
 # request instead of 100 and higher. Use an account with no proposal memberships, so that it only sees public frames.
 LCO_ARCHIVE_TOKEN = os.getenv('LCO_ARCHIVE_TOKEN', '')

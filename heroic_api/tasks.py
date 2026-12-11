@@ -10,6 +10,7 @@ from astropy.time import Time
 from influxdb import InfluxDBClient
 
 from heroic_api.models import TelescopePointing, Telescope, Instrument
+from heroic_api.pointing_fields import sky_field
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,7 @@ def poll_rubin_schedule():
     for visit in visits:
         date = Time(visit['t_min'], format='mjd').to_datetime(timezone=timezone.utc)
         point = Point(visit['s_ra'], visit['s_dec'], srid=4326)
+        field = sky_field(visit['s_ra'], visit['s_dec'], Point(0, 0).buffer(visit['s_fov'] / 2.0))
         if visit['execution_status'] == 'Performed':
             # Attempt to create or update existing Telescope Pointing for this now completed observation
             TelescopePointing.objects.update_or_create(
@@ -115,7 +117,7 @@ def poll_rubin_schedule():
                 instrument=instrument,
                 coordinate=point,
                 target=visit['target_name'],
-                defaults={'planned': False, 'field': point.buffer(visit['s_fov']/2.0), 'extra': {'exposure_time': visit['t_exptime'], 'obs_id': visit['obs_id']}}
+                defaults={'planned': False, 'field': field, 'extra': {'exposure_time': visit['t_exptime'], 'obs_id': visit['obs_id']}}
             )
         elif date > (datetime.now(timezone.utc) - timedelta(minutes=1)):
             # If this is in the future, i.e. a scheduled / planned visit, then collect them up to bulk add
@@ -127,7 +129,7 @@ def poll_rubin_schedule():
                     target=visit['target_name'],
                     planned=True,
                     coordinate=point,
-                    field=point.buffer(visit['s_fov']/2.0),
+                    field=field,
                     extra={'exposure_time': visit['t_exptime']}
                 )
             )
