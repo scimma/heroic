@@ -175,7 +175,7 @@ RUBIN_SCHEDULE_URL = os.getenv('RUBIN_SCHEDULE_URL', 'https://usdf-rsp.slac.stan
 # Archive searches (heroic_api.archive) run in parallel, ARCHIVE_QUERY_MAX_WORKERS at a time. Any search still
 # running after ARCHIVE_QUERY_TIMEOUT seconds is reported as timed out, so keep this below the web server's
 # worker timeout.
-ARCHIVE_QUERY_TIMEOUT = float(os.getenv('ARCHIVE_QUERY_TIMEOUT', '25'))
+ARCHIVE_QUERY_TIMEOUT = float(os.getenv('ARCHIVE_QUERY_TIMEOUT', '55'))
 ARCHIVE_QUERY_MAX_WORKERS = int(os.getenv('ARCHIVE_QUERY_MAX_WORKERS', '8'))
 # Base URL of the Keck Observatory Archive (KOA), ending in a /
 KOA_BASE_URL = os.getenv('KOA_BASE_URL', 'https://koa.ipac.caltech.edu/')
