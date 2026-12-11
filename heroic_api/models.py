@@ -222,7 +222,10 @@ class TelescopePointing(models.Model):
     )
     target = models.CharField(max_length=255, blank=True, null=True, help_text=_('Target name for current pointing'))
     coordinate = gis_models.PointField(help_text='Central ra/dec for the current pointing in decimal degrees', srid=4326)
-    field = gis_models.PolygonField(help_text='FOV for the current pointing in decimal degrees', srid=4326, null=True, blank=True)
+    field = gis_models.PolygonField(
+        help_text='FOV for the current pointing in decimal degrees', srid=4326, geography=True, spatial_index=True,
+        null=True, blank=True
+    )
     extra = models.JSONField(
         blank=True, default=dict,
         help_text=_('Extra data related to current pointing')

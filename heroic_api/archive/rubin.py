@@ -1,10 +1,10 @@
 """Searches of the Rubin pointings that HEROIC stores from the Rubin schedule"""
-from django.contrib.gis.geos import Point
 from django.utils.translation import gettext_lazy as _
 
 from heroic_api.archive.archive import (Archive, ArchiveModes, ArchiveQuery, ArchiveSearch, ReductionLevels,
                                         SearchResult, as_float, as_str)
 from heroic_api.models import TelescopePointing
+from heroic_api.pointing_fields import filter_field_contains
 from heroic_api.tasks import RUBIN_INSTRUMENT_ID, RUBIN_TELESCOPE_ID
 
 
@@ -37,7 +37,7 @@ class RubinArchive(Archive):
         if query.target_name:
             pointings = pointings.filter(target__iexact=query.target_name)
         else:
-            pointings = pointings.filter(field__contains=Point(query.ra, query.dec, srid=4326))
+            pointings = filter_field_contains(pointings, query.ra, query.dec)
         # Asking for one more pointing than the limit shows whether there are more
         pointings = list(pointings.order_by('-date')[:query.row_limit + 1])
         return SearchResult([self._frame(pointing) for pointing in pointings[:query.row_limit]],

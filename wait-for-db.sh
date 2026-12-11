@@ -26,6 +26,7 @@ else
   echo "🚀 Starting Gunicorn"
   exec poetry run gunicorn \
        --workers "${GUNICORN_WORKERS:-2}" \
+       --timeout "${GUNICORN_TIMEOUT:-60}" \
        --bind 0.0.0.0:8000 \
        heroic_base.wsgi:application
 fi

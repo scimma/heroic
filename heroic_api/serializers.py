@@ -2,9 +2,9 @@ import math
 
 from django.utils.translation import gettext_lazy as _
 from django.utils import timezone
-from django.contrib.gis.db.models.functions import Translate
 from drf_spectacular.utils import extend_schema_serializer, OpenApiExample
 from rest_framework import serializers
+from heroic_api.pointing_fields import sky_field
 from heroic_api.visibility import telescope_dark_intervals
 from heroic_api.archive import (ARCHIVE_CHOICES, ArchiveModes, MatchTypes, ReductionLevels, archive_searches,
                                 instrument_archive_modes)
@@ -111,10 +111,8 @@ class TelescopePointingSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         instance = super().create(validated_data)
-        translated_polygon = TelescopePointing.objects.filter(pk=instance.pk).annotate(
-            fov=Translate('instrument__footprint', instance.coordinate.x, instance.coordinate.y)
-        )[0].fov
-        instance.field = translated_polygon
+        footprint = instance.instrument.footprint if instance.instrument else None
+        instance.field = sky_field(instance.coordinate.x, instance.coordinate.y, footprint) if footprint else None
         instance.save()
         return instance
 
@@ -684,7 +682,7 @@ class ArchiveQuerySerializer(serializers.Serializer):
         help_text=_('Observing mode of the frames to search for. Options are "imaging", "spectroscopy", or "all" (default).')
     )
     reduction_level = serializers.ChoiceField(
-        choices=ReductionLevels.choices, default=ReductionLevels.ALL, required=False,
+        choices=ReductionLevels.choices, default=ReductionLevels.RAW, required=False,
         help_text=_('Whether to search for "raw" frames, "processed" frames, or "all" (default)')
     )
     row_limit = serializers.IntegerField(
