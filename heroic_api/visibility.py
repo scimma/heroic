@@ -141,13 +141,15 @@ def get_telescope_future_unavailable_intervals(start, end, telescope_id):
     if end > timezone.now():
         # Get the current TelescopeStatus, since if that is unavailable then that is assumed to be the base state into the future
         current_status = TelescopeStatus.objects.filter(telescope__id=telescope_id).first()
-        planned_status = PlannedTelescopeStatus.objects.filter(telescope__id=telescope_id, start__lte=end, end__gte=capped_start, status=PlannedTelescopeStatus.StatusChoices.UNAVAILABLE)
+        telescope_unavailable = current_status is not None and current_status.status == TelescopeStatus.StatusChoices.UNAVAILABLE
+        planned_status = PlannedTelescopeStatus.objects.filter(telescope__id=telescope_id, start__lte=end, end__gte=capped_start)
         planned_status_intervals = []
         for status in planned_status:
-            if current_status is None or current_status.status != status.status:
+            # Only planned statuses that change whether the telescope is available matter, so AVAILABLE and SCHEDULABLE are equivalent
+            if (status.status == PlannedTelescopeStatus.StatusChoices.UNAVAILABLE) != telescope_unavailable:
                 planned_status_intervals.append((max(capped_start, status.start), min(status.end, end)))
 
-        if current_status is None or current_status.status != TelescopeStatus.StatusChoices.UNAVAILABLE:
+        if not telescope_unavailable:
             # In this case, the unavailable intervals are just the planned bad intervals
             unavailable_intervals = Intervals(planned_status_intervals)
         else:
@@ -161,13 +163,14 @@ def get_telescope_future_unavailable_intervals(start, end, telescope_id):
         for instrument in instruments_at_telescope:
             capability_intervals = []
             current_capability = InstrumentCapability.objects.filter(instrument=instrument).first()
+            instrument_unavailable = current_capability is not None and current_capability.status == InstrumentCapability.InstrumentStatus.UNAVAILABLE
             capability_queryset = PlannedInstrumentCapability.objects.filter(instrument=instrument)
             capabilities = capability_queryset.filter(end__gte=capped_start, start__lte=end)
             for capability in capabilities:
-                if current_capability is None or current_capability.status != capability.status:
+                if (capability.status == PlannedInstrumentCapability.InstrumentStatus.UNAVAILABLE) != instrument_unavailable:
                     capability_intervals.append((max(capped_start, capability.start), min(end, capability.end)))
 
-            if current_capability is None or current_capability.status != InstrumentCapability.InstrumentStatus.UNAVAILABLE:
+            if not instrument_unavailable:
                 capability_intervalset = Intervals(capability_intervals)
             else:
                 capability_intervalset = Intervals([(capped_start, end)]).subtract(Intervals(capability_intervals))

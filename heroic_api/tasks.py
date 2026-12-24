@@ -9,14 +9,15 @@ from django.conf import settings
 from astropy.time import Time
 from influxdb import InfluxDBClient
 
-from heroic_api.models import TelescopePointing, Telescope, Instrument
+from heroic_api.models import (TelescopePointing, Telescope, Instrument, PlannedTelescopeStatus,
+                               PlannedInstrumentCapability)
 from heroic_api.pointing_fields import sky_field
 
 logger = logging.getLogger(__name__)
 
 
-RUBIN_TELESCOPE_ID='noirlab.cp.rubin'
-RUBIN_INSTRUMENT_ID='noirlab.cp.rubin.lsstcam'
+RUBIN_TELESCOPE_ID = 'noirlab.cp.rubin'
+RUBIN_INSTRUMENT_ID = 'noirlab.cp.rubin.lsstcam'
 
 # Timeouts for the rubin schedule service. It fails and hangs alot
 RUBIN_REQUEST_TIMEOUT = (30, 120)
@@ -87,7 +88,7 @@ def poll_rubin_schedule():
     except Instrument.DoesNotExist:
         logger.error(f"Cannot poll Rubin schedule: Rubin instrument {RUBIN_INSTRUMENT_ID} is not defined")
         return
-    
+
     # Get the schedule from 15 minutes in the past until 25 hours later
     start = datetime.now() - timedelta(minutes=15)
     logger.info(f'Getting the Rubin schedule starting at {start.strftime("%Y-%m-%d %H:%M:%S")}')
@@ -101,7 +102,7 @@ def poll_rubin_schedule():
     response.raise_for_status()
 
     visits = response.json()
-    
+
     # First go through the response and update existing Telescope Pointings which were planned
     # but have now actually occurred
     future_visits = []
@@ -117,7 +118,10 @@ def poll_rubin_schedule():
                 instrument=instrument,
                 coordinate=point,
                 target=visit['target_name'],
-                defaults={'planned': False, 'field': field, 'extra': {'exposure_time': visit['t_exptime'], 'obs_id': visit['obs_id']}}
+                defaults={
+                    'planned': False, 'field': field,
+                    'extra': {'exposure_time': visit['t_exptime'], 'obs_id': visit['obs_id']}
+                }
             )
         elif date > (datetime.now(timezone.utc) - timedelta(minutes=1)):
             # If this is in the future, i.e. a scheduled / planned visit, then collect them up to bulk add
@@ -140,3 +144,16 @@ def poll_rubin_schedule():
 
     TelescopePointing.objects.bulk_create(future_visits, batch_size=100)
     logger.info(f"Created {len(future_visits)} new future Telescope Pointings from the Rubin schedule")
+
+
+@dramatiq.actor(max_retries=3, min_backoff=5000, max_backoff=300000, time_limit=300000)
+def delete_ended_planned_statuses_and_capabilities():
+    """Planned telescope statuses and instrument capabilities only hold future info, so periodically delete each status
+    and capability that ended in the past to clean them up."""
+    now = datetime.now(timezone.utc)
+    num_statuses = PlannedTelescopeStatus.objects.filter(end__lte=now).delete()[0]
+    num_capabilities = PlannedInstrumentCapability.objects.filter(end__lte=now).delete()[0]
+    logger.info(
+        f"Deleted {num_statuses} ended Planned Telescope Statuses and {num_capabilities} ended Planned Instrument "
+        "Capabilities"
+    )

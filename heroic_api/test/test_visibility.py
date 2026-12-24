@@ -2,10 +2,11 @@ from rest_framework.test import APITestCase
 from mixer.backend.django import mixer
 from django.contrib.auth.models import User
 from django.urls import reverse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from heroic_api import models
+from heroic_api.visibility import get_telescope_future_unavailable_intervals
 
 
 class BaseVisibilityTestCase(APITestCase):
@@ -251,6 +252,62 @@ class TestVisibilityIntervals(BaseVisibilityTestCase):
         self.assertContains(response, '2025-03-04T', status_code=200)
         self.assertContains(response, '2025-03-05T', status_code=200)
         self.assertContains(response, '2025-03-06T', status_code=200)
+
+
+class TestFutureUnavailableIntervals(BaseVisibilityTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = datetime.now(timezone.utc)
+        self.start = self.now + timedelta(days=1)
+        self.end = self.now + timedelta(days=6)
+
+    def day(self, days):
+        return self.now + timedelta(days=days)
+
+    def test_planned_unavailable_status_blocks_available_telescope(self):
+        mixer.blend(models.TelescopeStatus, telescope=self.telescope, date=self.day(-1), status=models.TelescopeStatus.StatusChoices.AVAILABLE)
+        mixer.blend(models.PlannedTelescopeStatus, telescope=self.telescope, start=self.day(2), end=self.day(3), status=models.PlannedTelescopeStatus.StatusChoices.UNAVAILABLE)
+        mixer.blend(models.PlannedTelescopeStatus, telescope=self.telescope, start=self.day(4), end=self.day(5), status=models.PlannedTelescopeStatus.StatusChoices.SCHEDULABLE)
+
+        intervals = get_telescope_future_unavailable_intervals(self.start, self.end, self.telescope.id)
+
+        self.assertEqual(intervals.toTupleList(), [(self.day(2), self.day(3))])
+
+    def test_planned_available_status_opens_unavailable_telescope(self):
+        mixer.blend(models.TelescopeStatus, telescope=self.telescope, date=self.day(-1), status=models.TelescopeStatus.StatusChoices.UNAVAILABLE)
+        mixer.blend(models.PlannedTelescopeStatus, telescope=self.telescope, start=self.day(2), end=self.day(3), status=models.PlannedTelescopeStatus.StatusChoices.AVAILABLE)
+        mixer.blend(models.PlannedTelescopeStatus, telescope=self.telescope, start=self.day(4), end=self.day(5), status=models.PlannedTelescopeStatus.StatusChoices.SCHEDULABLE)
+
+        intervals = get_telescope_future_unavailable_intervals(self.start, self.end, self.telescope.id)
+
+        self.assertEqual(intervals.toTupleList(), [(self.start, self.day(2)), (self.day(3), self.day(4)), (self.day(5), self.end)])
+
+    def test_planned_capabilities_of_instrument_without_current_capability(self):
+        instrument = mixer.blend(models.Instrument, telescope=self.telescope)
+        mixer.blend(models.PlannedInstrumentCapability, instrument=instrument, start=self.day(2), end=self.day(3), status=models.PlannedInstrumentCapability.InstrumentStatus.AVAILABLE)
+        mixer.blend(models.PlannedInstrumentCapability, instrument=instrument, start=self.day(4), end=self.day(5), status=models.PlannedInstrumentCapability.InstrumentStatus.UNAVAILABLE)
+
+        intervals = get_telescope_future_unavailable_intervals(self.start, self.end, self.telescope.id)
+
+        self.assertEqual(intervals.toTupleList(), [(self.day(4), self.day(5))])
+
+    def test_planned_schedulable_capability_keeps_available_instrument_available(self):
+        instrument = mixer.blend(models.Instrument, telescope=self.telescope)
+        mixer.blend(models.InstrumentCapability, instrument=instrument, date=self.day(-1), status=models.InstrumentCapability.InstrumentStatus.AVAILABLE)
+        mixer.blend(models.PlannedInstrumentCapability, instrument=instrument, start=self.day(2), end=self.day(3), status=models.PlannedInstrumentCapability.InstrumentStatus.SCHEDULABLE)
+
+        intervals = get_telescope_future_unavailable_intervals(self.start, self.end, self.telescope.id)
+
+        self.assertEqual(intervals.toTupleList(), [])
+
+    def test_planned_available_capability_opens_unavailable_instrument(self):
+        instrument = mixer.blend(models.Instrument, telescope=self.telescope)
+        mixer.blend(models.InstrumentCapability, instrument=instrument, date=self.day(-1), status=models.InstrumentCapability.InstrumentStatus.UNAVAILABLE)
+        mixer.blend(models.PlannedInstrumentCapability, instrument=instrument, start=self.day(2), end=self.day(3), status=models.PlannedInstrumentCapability.InstrumentStatus.AVAILABLE)
+
+        intervals = get_telescope_future_unavailable_intervals(self.start, self.end, self.telescope.id)
+
+        self.assertEqual(intervals.toTupleList(), [(self.start, self.day(2)), (self.day(3), self.end)])
 
 
 class TestVisibilityAirmass(BaseVisibilityTestCase):
