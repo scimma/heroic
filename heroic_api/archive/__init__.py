@@ -16,6 +16,9 @@ at each archive, so every search is marked as an exact or approximate match:
       on distance. NOIRLab's also add a margin, since a raw file's center comes from its header pointing.
     - NOIRLab and Gemini don't record where a spectrograph's slit was, so their spectra match a box of +/-40"
       around each frame's recorded position.
+    - Keck matches each frame's recorded pointing against a circle around the position, so its matches are
+      approximate. Imaging circles hold the instrument's field of view at any rotation, and spectrum circles are
+      40" in radius.
     - Rubin's performed pointings, which HEROIC stores from the Rubin schedule, match when their field of view
       contains the position, so these matches are exact. HEROIC has no files for them.
 
@@ -23,7 +26,7 @@ Only public data is returned.
 
 When no telescopes or instruments are selected, the frames that archive searches find from instruments HEROIC doesn't
 list are returned too, named by the archive's own telescope and instrument codes rather than HEROIC ids. NOIRLab
-searches have to name their instruments, so they only find frames from the instruments HEROIC lists.
+and Keck searches have to name their instruments, so they only find frames from the instruments HEROIC lists.
 
 archive.py has the parts that every archive shares, and each archive should have its own implementation file.
 This module plans the searches for a request, from the archive of each instrument's observatory and the archive ids
@@ -31,6 +34,7 @@ and supported modes of the instrument and its telescope.
 """
 from heroic_api.archive.archive import ArchiveModes, ArchiveSearch, MatchTypes, ReductionLevels, search_archives
 from heroic_api.archive.gemini import GeminiArchive
+from heroic_api.archive.keck import KeckArchive
 from heroic_api.archive.lco import LcoArchive
 from heroic_api.archive.noirlab import NoirlabArchive
 from heroic_api.archive.rubin import RubinArchive
@@ -45,10 +49,11 @@ __all__ = [
 LCO = LcoArchive()
 NOIRLAB = NoirlabArchive()
 GEMINI = GeminiArchive()
+KECK = KeckArchive()
 RUBIN = RubinArchive()
 
 # Each archive's id and name
-ARCHIVE_CHOICES = [(archive.id, archive.name) for archive in (LCO, NOIRLAB, GEMINI, RUBIN)]
+ARCHIVE_CHOICES = [(archive.id, archive.name) for archive in (LCO, NOIRLAB, GEMINI, KECK, RUBIN)]
 
 # The archive holding the data of each HEROIC observatory's instruments, keyed by HEROIC observatory id
 OBSERVATORY_ARCHIVES = {
@@ -56,6 +61,7 @@ OBSERVATORY_ARCHIVES = {
     'ctio': NOIRLAB,
     'noirlab': NOIRLAB,
     'gemini': GEMINI,
+    'keck': KECK,
 }
 
 # Telescopes whose data is searched somewhere other than their observatory's archive, keyed by HEROIC telescope id

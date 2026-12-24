@@ -11,6 +11,7 @@ from django.db.models import FloatField, ExpressionWrapper, Func
 
 from heroic_api.models import (Telescope, TelescopeStatus, Instrument, InstrumentCapability, TelescopePointing,
                                PlannedTelescopeStatus, PlannedInstrumentCapability, Site, Observatory)
+from heroic_api.pointing_fields import filter_field_contains
 
 import math
 import logging
@@ -195,11 +196,7 @@ class TelescopePointingFilter(django_filters.FilterSet):
             instruments FOV. This uses the internal 'field' to do the lookup efficiently
         '''
         ra, dec = value.split(',')
-        ra = float(ra)
-        dec = float(dec)
-        field_queryset = queryset.filter(field__contains=Point(ra, dec, srid=4326))
-        
-        return field_queryset
+        return filter_field_contains(queryset, float(ra), float(dec))
 
     class Meta:
         model = TelescopePointing

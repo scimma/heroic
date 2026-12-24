@@ -1,19 +1,24 @@
+import csv
+import io
+import re
 import threading
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import astropy.units as u
 import requests
+from astropy.coordinates import SkyCoord
 from astropy.table import MaskedColumn, Table
 from astroquery.lco.core import RESULT_COLUMNS as LCO_COLUMNS
 from django.contrib.auth.models import User
-from django.contrib.gis.geos import Point
+from django.contrib.gis.geos import Point, Polygon
 from django.urls import reverse
 from mixer.backend.django import mixer
 from rest_framework.test import APITestCase
 
 from heroic_api import models
 from heroic_api.archive.noirlab import NOIRLAB_FIELDS, NOIRLAB_GOODMAN_FIELDS
+from heroic_api.pointing_fields import sky_field
 from heroic_api.serializers import ArchiveFrameSerializer, ArchiveSearchResultSerializer
 from heroic_api.tasks import RUBIN_INSTRUMENT_ID, RUBIN_TELESCOPE_ID
 
@@ -81,6 +86,29 @@ GEMINI_FRAME = {
     'release': '2023-06-05',
     'mode': 'imaging',
 }
+
+
+KECK_FRAME = {
+    'koaid': 'KB.20240310.53241.75.fits',
+    'filehand': '/KCWI/2024/20240310/lev0/KB.20240310.53241.75.fits',
+    'utdatetime': '2024-03-10 14:47:21.750000',
+    'ra': str(RA),
+    'dec': str(DEC),
+    'targname': 'M101',
+    'object': 'M101',
+    'telescop': 'Keck II',
+    'koaimtyp': 'object',
+    'elaptime': '300.0',
+    'semid': '2024A_C353',
+    'propint': '18',
+    'filter_name': None,
+}
+
+
+def keck_product(koaid, filename, level='lev2'):
+    """A row of KOA's table of processed products, for the KCWI raw frame with koaid"""
+    return {'koaid': koaid, 'instrument': 'KCWI', 'ingesttype': level,
+            'filehand': f'/KCWI/2024/20240310/{level}/redux/{filename}'}
 
 
 def lco_table(*frames):
@@ -513,14 +541,155 @@ class TestArchiveQueryResponse(BaseArchiveTestCase):
         self.assertEqual(get_response.json(), post_response.json())
 
 
+class TestKeckArchiveSearch(BaseArchiveTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        imager = [models.Instrument.SupportedModes.IMAGER]
+        spectrograph = [models.Instrument.SupportedModes.SPECTROGRAPH]
+        keck = mixer.blend(models.Observatory, id='keck')
+        mk = mixer.blend(models.Site, id='keck.mk', observatory=keck, elevation=4145)
+        self.keck1 = mixer.blend(models.Telescope, id='keck.mk.keck1', site=mk, archive_id='Keck I')
+        self.keck2 = mixer.blend(models.Telescope, id='keck.mk.keck2', site=mk, archive_id='Keck II')
+        self.hires = mixer.blend(models.Instrument, id='keck.mk.keck1.hires', telescope=self.keck1,
+                                 archive_id='hires', supported_modes=spectrograph)
+        self.deimos = mixer.blend(models.Instrument, id='keck.mk.keck2.deimos', telescope=self.keck2,
+                                  archive_id='deimos', supported_modes=imager + spectrograph,
+                                  footprint=Polygon.from_bbox((-0.139, -0.042, 0.139, 0.042)))
+        self.kcwi = mixer.blend(models.Instrument, id='keck.mk.keck2.kcwi', telescope=self.keck2,
+                                archive_id='kcwi', supported_modes=spectrograph)
+        self.nirc2 = mixer.blend(models.Instrument, id='keck.mk.keck2.nirc2', telescope=self.keck2,
+                                 archive_id='nirc2', supported_modes=imager,
+                                 footprint=Polygon.from_bbox((-0.0056, -0.0056, 0.0056, 0.0056)))
+        # The rows of each KOA table that KOA's TAP service finds, newest first
+        self.koa_tables = {}
+        self.koa = self._patch('heroic_api.archive.keck.requests.post')
+        self.koa.side_effect = self._koa
+
+    def _koa(self, url, data, timeout):
+        """A stand-in for KOA's TAP service, answering a query with its table's rows in self.koa_tables, and only the
+        rows of the koaids it lists if it lists any
+        """
+        query = data['query']
+        columns = [column.split(' as ')[-1] for column in re.match(r'select (.+?) from ', query).group(1).split(', ')]
+        rows = self.koa_tables.get(re.search(r' from (\w+)', query).group(1), [])
+        koaids = re.search(r'koaid in \((.+?)\)', query)
+        if koaids:
+            rows = [row for row in rows if f"'{row['koaid']}'" in koaids.group(1)]
+        text = io.StringIO()
+        writer = csv.DictWriter(text, columns, extrasaction='ignore')
+        writer.writeheader()
+        writer.writerows(rows[:data['maxrec']])
+        return Mock(text=text.getvalue())
+
+    def _frames(self, **query):
+        response = self.client.get(reverse('api:archive-query'), data={**self.query, **query})
+        self.assertEqual(response.status_code, 200)
+        return self._search(response, 'keck')
+
+    def test_keck_instruments_are_searched_in_each_mode_they_have_frames_in(self):
+        # An imager without a footprint, which sizes its imaging searches, so it's only searched for spectra
+        osiris = mixer.blend(models.Instrument, id='keck.mk.keck1.osiris', telescope=self.keck1, archive_id='osiris',
+                             supported_modes=[models.Instrument.SupportedModes.IMAGER,
+                                              models.Instrument.SupportedModes.SPECTROGRAPH], footprint=None)
+        query = {**self.query, 'telescopes': [self.keck1.id, self.keck2.id]}
+        response = self.client.get(reverse('api:archive-query'), data=query)
+        self.assertEqual({(search['archive'], search['mode'], tuple(search['instruments']))
+                          for search in response.json()['searches']}, {
+            ('keck', 'imaging', (self.deimos.id, self.nirc2.id)),
+            ('keck', 'spectroscopy', (self.hires.id, osiris.id, self.deimos.id, self.kcwi.id)),
+        })
+
+    def test_keck_frames_come_back_with_common_fields(self):
+        self.koa_tables['koa_hires'] = [{
+            **KECK_FRAME, 'koaid': 'HI.20240305.30000.00.fits',
+            'filehand': '/HIRES/2024/20240305/lev0/HI.20240305.30000.00.fits',
+            'utdatetime': '2024-03-05 08:20:00.000000', 'object': None, 'telescop': 'Keck I', 'filter_name': 'clear'
+        }]
+        search = self._frames(instruments=[self.hires.id], reduction_level='raw')
+        self.assertEqual(search['match'], 'approximate')
+        self.assertEqual(search['frames'], [{
+            'id': 'HI.20240305.30000.00.fits',
+            'filename': 'HI.20240305.30000.00.fits',
+            'url': 'https://koa.ipac.caltech.edu/cgi-bin/getKOA/nph-getKOA?'
+                   'filehand=/HIRES/2024/20240305/lev0/HI.20240305.30000.00.fits',
+            'observation_date': '2024-03-05T08:20:00Z',
+            'ra': RA,
+            'dec': DEC,
+            # A frame without an OBJECT header is named by its target from the telescope's star list
+            'target_name': 'M101',
+            'telescope': self.keck1.id,
+            'instrument': self.hires.id,
+            'filter': 'clear',
+            'exposure_time': 300.0,
+            'observation_type': 'object',
+            'reduction_level': 'lev0',
+            'processed': False,
+            'proposal_id': '2024A_C353',
+            # Its proprietary period of 18 months after it was taken
+            'public_date': '2025-09-05T08:20:00Z',
+        }])
+
+    def test_keck_processed_frames_are_the_science_products_of_the_raw_frames_found(self):
+        koaid = KECK_FRAME['koaid']
+        self.koa_tables['koa_kcwi'] = [KECK_FRAME]
+        self.koa_tables['koa_reduced_data'] = [
+            keck_product(koaid, 'KB.20240310.53241.75_icubes.fits', 'lev1'),
+            keck_product(koaid, 'KB.20240310.53241.75_icubes.fits', 'lev2'),
+            # A calibration made from the night's data, which is listed under each frame it was used with
+            keck_product(koaid, 'kb240310_00012_mbias.fits'),
+        ]
+        search = self._frames(instruments=[self.kcwi.id], reduction_level='processed')
+        self.assertEqual({frame['id']: frame['reduction_level'] for frame in search['frames']}, {
+            '/KCWI/2024/20240310/lev1/redux/KB.20240310.53241.75_icubes.fits': 'lev1',
+            '/KCWI/2024/20240310/lev2/redux/KB.20240310.53241.75_icubes.fits': 'lev2',
+        })
+        for frame in search['frames']:
+            self.assertTrue(frame['processed'])
+            self.assertEqual(frame['instrument'], self.kcwi.id)
+            self.assertEqual(frame['observation_date'], '2024-03-10T14:47:21.750000Z')
+            self.assertTrue(frame['url'].startswith('https://koa.ipac.caltech.edu/cgi-bin/KoaAPI/nph-dnloadL1data?'))
+
+    def test_keck_queries_keep_the_newest_raw_frames_up_to_the_cap(self):
+        older = {**KECK_FRAME, 'koaid': 'KB.20240309.53241.75.fits', 'utdatetime': '2024-03-09 14:47:21.750000'}
+        self.koa_tables['koa_kcwi'] = [KECK_FRAME, older]
+        self.koa_tables['koa_reduced_data'] = [
+            keck_product(KECK_FRAME['koaid'], 'KB.20240310.53241.75_icubes.fits'),
+            keck_product(older['koaid'], 'KB.20240309.53241.75_icubes.fits'),
+        ]
+        with patch('heroic_api.archive.keck.KECK_ROW_CAP', 1):
+            search = self._frames(instruments=[self.kcwi.id], reduction_level='processed')
+        self.assertTrue(search['truncated'])
+        self.assertEqual([frame['filename'] for frame in search['frames']], ['KB.20240310.53241.75_icubes.fits'])
+
+    def test_keck_frames_that_are_not_public_are_left_out(self):
+        self.koa_tables['koa_kcwi'] = [KECK_FRAME, {**KECK_FRAME, 'koaid': 'proprietary', 'propint': '1200'}]
+        search = self._frames(instruments=[self.kcwi.id], reduction_level='raw')
+        self.assertEqual([frame['id'] for frame in search['frames']], [KECK_FRAME['koaid']])
+
+    def test_keck_query_that_fails_with_a_successful_response_fails_the_search(self):
+        self.koa.side_effect = lambda *args, **kwargs: Mock(
+            text='Failed to create tmp_accessiddbtbl: ORA-00955: name is already used by an existing object\n'
+        )
+        with self.assertLogs('heroic_api.archive', level='WARNING'):
+            search = self._frames(instruments=[self.kcwi.id])
+        self.assertIn('ORA-00955', search['error'])
+        self.assertEqual(search['frames'], [])
+
+
 class TestRubinPointingSearch(BaseArchiveTestCase):
-    def _pointing(self, date, ra=RA, target='M101', planned=False, obs_id='MC_O_20240305_000001'):
-        coordinate = Point(ra, DEC, srid=4326)
+    def _pointing(self, date, ra=RA, dec=DEC, target='M101', planned=False, obs_id='MC_O_20240305_000001'):
         return models.TelescopePointing.objects.create(
             date=datetime(*date, tzinfo=timezone.utc), telescope=self.rubin, instrument=self.lsstcam, target=target,
-            planned=planned, coordinate=coordinate, field=coordinate.buffer(1.75),
+            planned=planned, coordinate=Point(ra, dec, srid=4326), field=sky_field(ra, dec, Point(0, 0).buffer(1.75)),
             extra={'exposure_time': 30.0, 'obs_id': obs_id}
         )
+
+    def test_pointings_are_found_anywhere_in_their_field_on_the_sky(self):
+        # At M101's Dec, a pointing 1.5 degrees east of it on the sky is 2.6 degrees east of it in RA
+        east = SkyCoord(RA, DEC, unit='deg').directional_offset_by(90 * u.deg, 1.5 * u.deg)
+        self._pointing((2024, 3, 5), ra=east.ra.deg, dec=east.dec.deg, obs_id='east')
+        response = self.client.get(reverse('api:archive-query'), data={**self.query, 'instruments': [self.lsstcam.id]})
+        self.assertEqual([frame['id'] for frame in self._search(response, 'rubin')['frames']], ['east'])
 
     def test_performed_pointings_covering_the_position_are_found(self):
         self._pointing((2024, 3, 5))
